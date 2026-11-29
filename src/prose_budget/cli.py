@@ -1,0 +1,90 @@
+"""prose-budget — リポジトリの文章（.md）が膨らんでいないかを検査する。
+
+使い方: prose-budget [--list] [リポジトリのパス（省略時は今のフォルダ）]
+
+リポジトリ直下の prose-budget.toml に「パスの型 = 合計文字数の上限」を並べる。例:
+    "AGENTS.md" = 2200
+    "docs/solutions/**" = 3000
+    "docs/reports/**" = 0
+.md は上から最初に合った行に数える。どの行にも合わない .md と、合計が上限を超えた行は NG になり、終了コード 1。
+シンボリックリンクと .gitignore で外したファイルは数えない。--list は各行の 合計/上限 を出す。
+"""
+
+import subprocess
+import sys
+import tomllib
+from pathlib import Path, PurePosixPath
+
+TABLE = 'prose-budget.toml'
+DISTILL = """文章を増やす前に、次の順で凝縮する:
+  1. 機械判定・定型化できる → ガード・コマンド・テストへ吸収する
+  2. 実例・台帳・好み → 構造化データ（toml・json・承認済みの実物）へ足す
+  3. 普遍的な原則 → 既存の短い行を 1 行磨いて上書きする
+  4. 完了した事・経緯 → 消す（Git 履歴に残る）
+表に行を足す・上限を上げる変更は owner の ok が要る。別の PR に分けて理由を書く。"""
+
+
+def markdown_files(repo):
+    out = subprocess.run(
+        ['git', '-C', str(repo), 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.md'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    files = []
+    for rel in sorted(set(filter(None, out.split('\0')))):
+        path = repo / rel
+        if path.is_file() and not path.is_symlink():
+            files.append(rel)
+    return files
+
+
+def measure(repo, table):
+    totals = {pattern: 0 for pattern in table}
+    unlisted = []
+    for rel in markdown_files(repo):
+        size = len((repo / rel).read_text(encoding='utf-8'))
+        pattern = next((p for p in table if PurePosixPath(rel).full_match(p)), None)
+        if pattern is None:
+            unlisted.append(rel)
+        else:
+            totals[pattern] += size
+    return totals, unlisted
+
+
+def main(argv):
+    if any(a in ('-h', '--help') for a in argv):
+        print(__doc__.strip())
+        return 0
+    show = '--list' in argv
+    args = [a for a in argv if a != '--list']
+    repo = Path(args[0] if args else '.').resolve()
+    table_path = repo / TABLE
+    if not table_path.is_file():
+        print(f'NG {repo}: {TABLE} がありません。リポジトリ直下に作り、今ある .md を全部載せる。', file=sys.stderr)
+        print(DISTILL, file=sys.stderr)
+        return 1
+    try:
+        table = tomllib.loads(table_path.read_text(encoding='utf-8'))
+    except tomllib.TOMLDecodeError as e:
+        print(f'NG {table_path}: 読めません（{e}）', file=sys.stderr)
+        return 1
+    bad_values = [k for k, v in table.items() if type(v) is not int or v < 0]
+    if bad_values:
+        print(f'NG {table_path}: 上限は 0 以上の整数にする: {", ".join(bad_values)}', file=sys.stderr)
+        return 1
+    totals, unlisted = measure(repo, table)
+    if show:
+        for pattern, cap in table.items():
+            print(f'{totals[pattern]}/{cap} {pattern}')
+    problems = [f'NG {rel}: 表に無い文章ファイル' for rel in unlisted]
+    problems += [f'NG {p}: {totals[p]} 字（上限 {cap} 字）' for p, cap in table.items() if totals[p] > cap]
+    if problems:
+        print('\n'.join(problems), file=sys.stderr)
+        print(DISTILL, file=sys.stderr)
+        return 1
+    return 0
+
+
+def main_entry():
+    sys.exit(main(sys.argv[1:]))
