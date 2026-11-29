@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from prose_budget.cli import main
+
 COMMAND = Path(sys.executable).parent / 'prose-budget'
 
 
@@ -112,3 +114,56 @@ def test_list_prints_totals(repo):
     r = repo.check('--list')
     assert r.returncode == 0
     assert '3/9 docs/**' in r.stdout
+
+
+def test_staged_reads_index_not_working_tree(repo):
+    repo.write('prose-budget.toml', '"README.md" = 10\n')
+    repo.write('README.md', 'x' * 20)
+    repo.git('add', '.')
+    repo.write('README.md', 'short')
+    assert repo.check().returncode == 0
+    r = repo.check('--staged')
+    assert r.returncode == 1
+    assert 'NG README.md: 20 字（上限 10 字）' in r.stderr
+
+
+def test_staged_ignores_untracked_md(repo):
+    repo.write('prose-budget.toml', '"README.md" = 10\n')
+    repo.write('README.md', 'ok')
+    repo.git('add', '.')
+    repo.write('notes.md', 'not in the table')
+    assert repo.check().returncode == 1
+    r = repo.check('--staged')
+    assert r.returncode == 0, r.stderr
+
+
+def test_non_utf8_md_is_named(repo):
+    repo.write('prose-budget.toml', '"*.md" = 100\n')
+    (repo.path / 'bad.md').write_bytes(b'\xff\xfe not utf-8')
+    r = repo.check()
+    assert r.returncode == 1
+    assert 'NG bad.md: UTF-8 で読めない' in r.stderr
+    assert 'Traceback' not in r.stderr
+
+
+def test_old_python_is_refused(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(sys, 'version_info', (3, 12))
+    assert main([str(tmp_path)]) == 1
+    assert 'NG Python 3.13 以上が要る' in capsys.readouterr().err
+
+
+def test_staged_skips_symlinks(repo):
+    repo.write('prose-budget.toml', '"AGENTS.md" = 3\n')
+    repo.write('AGENTS.md', 'abc')
+    os.symlink('AGENTS.md', repo.path / 'CLAUDE.md')
+    repo.git('add', '.')
+    r = repo.check('--staged')
+    assert r.returncode == 0, r.stderr
+
+
+def test_crlf_counts_as_one_character(repo):
+    repo.write('prose-budget.toml', '"README.md" = 3\n')
+    (repo.path / 'README.md').write_bytes(b'a\r\nb')
+    repo.git('add', '.')
+    assert repo.check().returncode == 0
+    assert repo.check('--staged').returncode == 0
