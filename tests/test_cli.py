@@ -167,3 +167,24 @@ def test_crlf_counts_as_one_character(repo):
     repo.git('add', '.')
     assert repo.check().returncode == 0
     assert repo.check('--staged').returncode == 0
+
+
+def test_staged_reads_table_from_index(repo):
+    repo.write('prose-budget.toml', '"README.md" = 10\n')
+    repo.write('README.md', 'x' * 20)
+    repo.git('add', '.')
+    repo.write('prose-budget.toml', '"README.md" = 30\n')
+    assert repo.check().returncode == 0
+    r = repo.check('--staged')
+    assert r.returncode == 1
+    assert 'NG README.md: 20 字（上限 10 字）' in r.stderr
+
+
+def test_staged_needs_table_in_index(repo):
+    repo.write('README.md', 'ok')
+    repo.git('add', 'README.md')
+    repo.write('prose-budget.toml', '"README.md" = 10\n')
+    assert repo.check().returncode == 0
+    r = repo.check('--staged')
+    assert r.returncode == 1
+    assert 'prose-budget.toml がありません' in r.stderr

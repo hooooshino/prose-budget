@@ -8,7 +8,7 @@
     "docs/reports/**" = 0
 .md は上から最初に合った行に数える。どの行にも合わない .md と、合計が上限を超えた行は NG になり、終了コード 1。
 シンボリックリンクと .gitignore で外したファイルは数えない。--list は各行の 合計/上限 を出す。
---staged は作業フォルダでなく git の索引（次のコミットの中身）を数える。追跡していないファイルは見ない。
+--staged は作業フォルダでなく git の索引（次のコミットの中身）を数える。prose-budget.toml も索引のものを読み、追跡していないファイルは見ない。
 """
 
 import subprocess
@@ -40,8 +40,8 @@ def working_tree_markdown(repo):
     return files
 
 
-def staged_markdown(repo):
-    out = git_output(repo, 'ls-files', '-s', '-z', '--', '*.md').decode()
+def staged_blobs(repo, pathspec):
+    out = git_output(repo, 'ls-files', '-s', '-z', '--', pathspec).decode()
     files = {}
     for entry in filter(None, out.split('\0')):
         info, rel = entry.split('\t', 1)
@@ -49,6 +49,13 @@ def staged_markdown(repo):
         if mode != SYMLINK_MODE:
             files[rel] = git_output(repo, 'cat-file', 'blob', sha)
     return files
+
+
+def read_table(repo, staged):
+    if staged:
+        return staged_blobs(repo, TABLE).get(TABLE)
+    path = repo / TABLE
+    return path.read_bytes() if path.is_file() else None
 
 
 def measure(files, table):
@@ -82,12 +89,13 @@ def main(argv):
     args = [a for a in argv if a not in ('--list', '--staged')]
     repo = Path(args[0] if args else '.').resolve()
     table_path = repo / TABLE
-    if not table_path.is_file():
+    table_data = read_table(repo, staged)
+    if table_data is None:
         print(f'NG {repo}: {TABLE} がありません。リポジトリ直下に作り、今ある .md を全部載せる。', file=sys.stderr)
         print(DISTILL, file=sys.stderr)
         return 1
     try:
-        table = tomllib.loads(table_path.read_text(encoding='utf-8'))
+        table = tomllib.loads(table_data.decode('utf-8'))
     except tomllib.TOMLDecodeError as e:
         print(f'NG {table_path}: 読めません（{e}）', file=sys.stderr)
         return 1
@@ -95,7 +103,7 @@ def main(argv):
     if bad_values:
         print(f'NG {table_path}: 上限は 0 以上の整数にする: {", ".join(bad_values)}', file=sys.stderr)
         return 1
-    files = staged_markdown(repo) if staged else working_tree_markdown(repo)
+    files = staged_blobs(repo, '*.md') if staged else working_tree_markdown(repo)
     totals, unlisted, unreadable = measure(files, table)
     if show:
         for pattern, cap in table.items():
