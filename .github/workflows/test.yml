@@ -16,3 +16,4 @@ jobs:
         with:
           python-version: "3.13"
       - run: uv run pytest -q
+      - run: uv run prose-budget .
